@@ -14,6 +14,7 @@ publish = false
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+async-trait = { workspace = true }
 # `tzdata` is listed explicitly: the C ABI is a general-purpose embedding
 # surface, so `date` must keep honouring named `TZ=` zones the way it did
 # before that became a feature.

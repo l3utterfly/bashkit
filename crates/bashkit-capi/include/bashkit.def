@@ -1,5 +1,12 @@
 LIBRARY bashkit.dll
 EXPORTS
+    bashkit_create_with_command_handler_v1
+    bashkit_command_call_field
+    bashkit_command_call_argc
+    bashkit_command_call_arg
+    bashkit_command_call_cancelled
+    bashkit_command_call_complete
+    bashkit_command_call_free
     bashkit_abi_version
     bashkit_buffer_bytes
     bashkit_buffer_free

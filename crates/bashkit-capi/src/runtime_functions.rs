@@ -73,6 +73,7 @@ pub unsafe extern "C" fn bashkit_create_with_runtime_handler_v1(
         create_json(
             config_json,
             Some(Registration { handler, user_data }),
+            None,
             out_bash,
             out_error,
         )

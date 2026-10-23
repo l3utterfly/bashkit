@@ -1,5 +1,9 @@
 # Bashkit Knowledge Update Log
 
+## 2026-10-23
+
+* **Finite native host commands**: Added owned C command calls with arguments, effective environment, cwd and binary stdin/results. Input is drained before dispatch and output routed after completion so a shared host interpreter can support finite pipelines. Deadline/cancellation revokes calls; hosts join their workers before releasing context. See [C API](runtimes/c-api.md).
+
 ## 2026-10-16
 
 * **Browser live runtime callbacks**: Integrated the runtime dispatcher with live byte sinks, bounded capture and command pipelines after the streaming API landed. Both execution paths retain request-local leases; tests cover async sink completion/deadlines, abort/reuse, reset and caller context. See [Browser Package](runtimes/browser-package.md).

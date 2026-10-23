@@ -7,6 +7,8 @@
 
 mod runtime_functions;
 pub use runtime_functions::*;
+mod commands;
+pub use commands::*;
 
 use bashkit::{
     Bash, Error as BashError, ExecutionLimits, FileSystem, LimitExceeded, PosixFs, RealFs,
@@ -33,7 +35,7 @@ pub const BASHKIT_RESULT_STDERR_TRUNCATED: u32 = 1 << 1;
 
 const MAX_ERROR_BYTES: usize = 1024;
 const CAPABILITIES_JSON: &[u8] =
-    br#"{"abi":1,"features":["git","jq","vfs","realfs-mounts","cancellation","python","typescript","runtime-host-functions","streaming-output","stdin"]}"#;
+    br#"{"abi":1,"features":["git","jq","vfs","realfs-mounts","cancellation","python","typescript","runtime-host-functions","streaming-output","stdin","buffered-host-commands"]}"#;
 const VERSION: &[u8] = env!("CARGO_PKG_VERSION").as_bytes();
 
 #[repr(u32)]
@@ -140,6 +142,8 @@ impl ApiFailure {
 #[serde(deny_unknown_fields)]
 struct ConfigV1 {
     schema_version: u32,
+    #[serde(default)]
+    host_commands: Vec<String>,
     #[serde(default)]
     python: bool,
     #[serde(default)]
@@ -338,6 +342,7 @@ fn apply_config_mounts(
 fn build_from_config(
     config: ConfigV1,
     handler: Option<runtime_functions::Registration>,
+    command_handler: Option<commands::Registration>,
 ) -> Result<(Bash, usize, Arc<[String]>), ApiFailure> {
     if config.schema_version != 1 {
         return Err(ApiFailure::new(
@@ -430,6 +435,15 @@ fn build_from_config(
                 runtime_functions::typescript_handler(handler.expect("validated runtime handler")),
             )
         };
+    }
+    for name in config.host_commands {
+        if name.is_empty() || name.contains(['\0', '/']) {
+            return Err(ApiFailure::invalid_argument("invalid host command name"));
+        }
+        let registration = command_handler.ok_or_else(|| {
+            ApiFailure::invalid_argument("host_commands require a command handler")
+        })?;
+        builder = builder.command(name, commands::BufferedCommand(registration));
     }
     let mut bash = builder.build();
     let allowed: Arc<[String]> = Arc::from(config.allowed_mount_paths);
@@ -615,12 +629,13 @@ pub unsafe extern "C" fn bashkit_create_json(
     out_bash: *mut *mut Bashkit,
     out_error: *mut *mut BashkitError,
 ) -> BashkitStatus {
-    unsafe { create_json(config_json, None, out_bash, out_error) }
+    unsafe { create_json(config_json, None, None, out_bash, out_error) }
 }
 
 unsafe fn create_json(
     config_json: BashkitBytes,
     handler: Option<runtime_functions::Registration>,
+    command_handler: Option<commands::Registration>,
     out_bash: *mut *mut Bashkit,
     out_error: *mut *mut BashkitError,
 ) -> BashkitStatus {
@@ -641,7 +656,7 @@ unsafe fn create_json(
                 )
             })?;
             let (engine, max_input_bytes, allowed_mount_paths) =
-                build_from_config(config, handler)?;
+                build_from_config(config, handler, command_handler)?;
             let cancelled = engine.cancellation_token();
             let bash = Bashkit {
                 state: Mutex::new(State {
@@ -651,7 +666,7 @@ unsafe fn create_json(
                     allowed_mount_paths,
                 }),
                 cancelled,
-                runtime_callbacks: handler.is_some(),
+                runtime_callbacks: handler.is_some() || command_handler.is_some(),
             };
             *out_bash = Box::into_raw(Box::new(bash));
             Ok(())

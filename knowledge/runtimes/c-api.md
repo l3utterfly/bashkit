@@ -139,9 +139,32 @@ through the second buffer. A zero-length view is EOF and may have a NULL
 pointer. The ABI test covers `read`/`cat` consumption, binary bytes, empty input
 and the size bound.
 
+## Finite host commands
+
+`bashkit_create_with_command_handler_v1` registers the explicit `host_commands`
+config names through the core `Command` interface. The handler receives an owned
+call containing expanded arguments, cwd, effective exported environment JSON,
+and binary stdin. It must return promptly, moving blocking work to a host worker.
+Query/complete/free follow the runtime callback ownership rules; blocking
+execution reentry is rejected. Completing twice fails; freeing an unanswered
+call reports command failure. Dropping the command future revokes its call,
+including deadlines, cancellation and pipeline failures; late replies fail.
+
+This boundary is deliberately finite and buffered. It drains stdin before
+dispatch and writes stdout/stderr after completion. A host can release a shared
+interpreter lock before routing output, avoiding Python-to-Python pipeline
+deadlock. Each input/output buffer has a 64 MiB cap in addition to core I/O
+budgets. Capture is not a terminal, does not preserve stdout/stderr interleaving,
+and does not provide indefinite streaming. Hosts must stop and join outstanding
+workers before freeing their callback context or unloading the library, even
+after Bashkit returns early. Foreign work cannot be forcibly preempted.
+
+`tests/commands.rs` covers binary and large finite pipelines, exit codes,
+deadline revocation, duplicate completion and callback reentry.
+
 ## Deferred surface
 
-Custom builtins, asynchronous shell execution,
+Live streaming custom command callbacks, asynchronous shell execution,
 transport hooks, snapshots, scripted tools, and external filesystem providers
 remain outside v1. They need explicit reentrancy, callback lifetime, and dynamic
 library unload rules before becoming permanent ABI.

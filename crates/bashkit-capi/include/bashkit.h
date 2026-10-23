@@ -26,6 +26,7 @@ typedef struct bashkit_result BashkitResult;
 typedef struct bashkit_error BashkitError;
 typedef struct bashkit_buffer BashkitBuffer;
 typedef struct bashkit_runtime_call BashkitRuntimeCall;
+typedef struct bashkit_command_call BashkitCommandCall;
 
 typedef struct {
     const uint8_t *ptr;
@@ -59,6 +60,29 @@ BASHKIT_API BashkitStatus bashkit_create_json(
     Bashkit **out_bash,
     BashkitError **out_error);
 BASHKIT_API void bashkit_free(Bashkit *bash);
+
+/* Finite buffered host commands (capability buffered-host-commands).
+   Config host_commands is an explicit list of names to override/register.
+   stdin is drained before dispatch; stdout/stderr are routed after completion.
+   Each stream is bounded to 64 MiB, in addition to engine execution budgets.
+   The handler owns call, must return promptly, and may transfer it to a worker.
+   Complete and free each call exactly once (including cancelled calls).
+   The host must stop/join its workers before releasing user_data or unloading.
+   Blocking APIs reject callback reentry and concurrent use with BUSY.
+   Foreign callbacks must not unwind. Query/complete cannot race call_free. */
+typedef void (*BashkitCommandHandlerV1)(void *user_data, BashkitCommandCall *call);
+BASHKIT_API BashkitStatus bashkit_create_with_command_handler_v1(
+    BashkitBytes config_json, BashkitCommandHandlerV1 handler, void *user_data,
+    Bashkit **out_bash, BashkitError **out_error);
+/* Borrowed fields: 0=name, 1=cwd, 2=environment JSON, 3=binary stdin.
+   Fields and arguments remain valid until call_free. Unknown indices are empty. */
+BASHKIT_API BashkitBytes bashkit_command_call_field(const BashkitCommandCall *call, uint32_t field);
+BASHKIT_API size_t bashkit_command_call_argc(const BashkitCommandCall *call);
+BASHKIT_API BashkitBytes bashkit_command_call_arg(const BashkitCommandCall *call, size_t index);
+BASHKIT_API uint32_t bashkit_command_call_cancelled(const BashkitCommandCall *call);
+BASHKIT_API BashkitStatus bashkit_command_call_complete(
+    BashkitCommandCall *call, int32_t exit_code, BashkitBytes stdout_bytes, BashkitBytes stderr_bytes);
+BASHKIT_API void bashkit_command_call_free(BashkitCommandCall *call);
 BASHKIT_API BashkitStatus bashkit_execute(
     Bashkit *bash,
     BashkitBytes script,

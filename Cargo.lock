@@ -455,6 +455,7 @@ dependencies = [
 name = "bashkit-capi"
 version = "0.19.0"
 dependencies = [
+ "async-trait",
  "bashkit",
  "serde",
  "serde_json",
