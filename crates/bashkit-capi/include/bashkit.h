@@ -116,6 +116,13 @@ BASHKIT_API BashkitStatus bashkit_execute_streaming(
     Bashkit *bash, BashkitBytes script, size_t capture_limit,
     BashkitOutputCallback callback, void *context,
     BashkitResult **out_result, BashkitError **out_error);
+/* Capability `stdin`: as bashkit_execute_streaming, with finite stdin for the
+   script followed by EOF. Stdin is copied before execution and bounded by the
+   instance's input limit. */
+BASHKIT_API BashkitStatus bashkit_execute_streaming_stdin(
+    Bashkit *bash, BashkitBytes script, BashkitBytes stdin_bytes,
+    size_t capture_limit, BashkitOutputCallback callback, void *context,
+    BashkitResult **out_result, BashkitError **out_error);
 
 /* Cancellation requires the `cancellation` capability. Both are lock-free and
    safe to call from any thread while bashkit_execute is blocked on the same

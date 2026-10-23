@@ -33,7 +33,7 @@ pub const BASHKIT_RESULT_STDERR_TRUNCATED: u32 = 1 << 1;
 
 const MAX_ERROR_BYTES: usize = 1024;
 const CAPABILITIES_JSON: &[u8] =
-    br#"{"abi":1,"features":["git","jq","vfs","realfs-mounts","cancellation","python","typescript","runtime-host-functions","streaming-output"]}"#;
+    br#"{"abi":1,"features":["git","jq","vfs","realfs-mounts","cancellation","python","typescript","runtime-host-functions","streaming-output","stdin"]}"#;
 const VERSION: &[u8] = env!("CARGO_PKG_VERSION").as_bytes();
 
 #[repr(u32)]
@@ -736,6 +736,64 @@ pub unsafe extern "C" fn bashkit_execute_streaming(
     out_error: *mut *mut BashkitError,
 ) -> BashkitStatus {
     unsafe {
+        execute_streaming(
+            bash,
+            script,
+            None,
+            capture_limit,
+            callback,
+            context,
+            out_result,
+            out_error,
+        )
+    }
+}
+
+/// `bashkit_execute_streaming` with finite stdin for the script, followed by
+/// EOF. Capability `stdin`. Stdin is copied before execution starts and is
+/// bounded by the instance's input limit, like the script.
+///
+/// # Safety
+/// As for `bashkit_execute_streaming`; stdin bytes must remain readable for
+/// the call.
+#[allow(clippy::too_many_arguments)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn bashkit_execute_streaming_stdin(
+    bash: *mut Bashkit,
+    script: BashkitBytes,
+    stdin: BashkitBytes,
+    capture_limit: usize,
+    callback: Option<BashkitOutputCallback>,
+    context: *mut c_void,
+    out_result: *mut *mut BashkitResult,
+    out_error: *mut *mut BashkitError,
+) -> BashkitStatus {
+    unsafe {
+        execute_streaming(
+            bash,
+            script,
+            Some(stdin),
+            capture_limit,
+            callback,
+            context,
+            out_result,
+            out_error,
+        )
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+unsafe fn execute_streaming(
+    bash: *mut Bashkit,
+    script: BashkitBytes,
+    stdin: Option<BashkitBytes>,
+    capture_limit: usize,
+    callback: Option<BashkitOutputCallback>,
+    context: *mut c_void,
+    out_result: *mut *mut BashkitResult,
+    out_error: *mut *mut BashkitError,
+) -> BashkitStatus {
+    unsafe {
         ffi_boundary(out_error, || {
             let out_result = output_slot(out_result, "out_result")?;
             let handle_id = bash as usize;
@@ -746,10 +804,22 @@ pub unsafe extern "C" fn bashkit_execute_streaming(
                     LimitExceeded::InputTooLarge(script.len, state.max_input_bytes),
                 )));
             }
+            let stdin = match stdin {
+                Some(stdin) if stdin.len > state.max_input_bytes => {
+                    return Err(ApiFailure::from_bash(BashError::ResourceLimit(
+                        LimitExceeded::InputTooLarge(stdin.len, state.max_input_bytes),
+                    )));
+                }
+                Some(stdin) => Some(input_bytes(stdin, "stdin")?.to_vec()),
+                None => None,
+            };
             let script = input_str(script, "script")?;
             let context = context as usize;
             let State { runtime, bash, .. } = &mut *state;
             let mut execution = bash.execute(script);
+            if let Some(stdin) = stdin {
+                execution = execution.options(bashkit::ExecOptions::new().stdin(stdin));
+            }
             if capture_limit > 0 {
                 execution = execution.capture(capture_limit);
             }

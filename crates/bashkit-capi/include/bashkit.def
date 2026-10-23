@@ -14,6 +14,7 @@ EXPORTS
     bashkit_error_message
     bashkit_execute
     bashkit_execute_streaming
+    bashkit_execute_streaming_stdin
     bashkit_free
     bashkit_mkdir
     bashkit_mount

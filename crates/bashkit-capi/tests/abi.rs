@@ -92,6 +92,90 @@ fn streaming_bytes_capture_and_reentry_contract() {
     }
 }
 
+#[test]
+fn streaming_stdin_reaches_the_script_and_is_bounded() {
+    unsafe {
+        let capabilities: serde_json::Value =
+            serde_json::from_slice(&borrowed(bashkit_capabilities_json())).unwrap();
+        assert!(
+            capabilities["features"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|feature| feature == "stdin")
+        );
+        let mut bash = ptr::null_mut();
+        let mut error = ptr::null_mut();
+        let config = br#"{"schema_version":1,"limits":{"max_input_bytes":64}}"#;
+        assert_eq!(
+            bashkit_create_json(bytes(config), &mut bash, &mut error),
+            BashkitStatus::Ok
+        );
+        let mut output = LiveOutput {
+            bash,
+            bytes: Vec::new(),
+            reject: false,
+            reentry: None,
+        };
+        let mut result = ptr::null_mut();
+        assert_eq!(
+            bashkit_execute_streaming_stdin(
+                bash,
+                bytes(b"read first; echo \"[$first]\"; cat; wc -c <<< x"),
+                bytes(b"line one\n\0\xffrest"),
+                64,
+                Some(live_output),
+                (&mut output as *mut LiveOutput).cast(),
+                &mut result,
+                &mut error
+            ),
+            BashkitStatus::Ok
+        );
+        assert_eq!(output.bytes, b"[line one]\n\0\xffrest2\n");
+        assert_eq!(bashkit_result_exit_code(result), 0);
+        bashkit_result_free(result);
+
+        // Empty stdin is EOF; NULL is accepted only with length zero.
+        let empty = BashkitBytes {
+            ptr: ptr::null(),
+            len: 0,
+        };
+        assert_eq!(
+            bashkit_execute_streaming_stdin(
+                bash,
+                bytes(b"cat; echo end"),
+                empty,
+                64,
+                None,
+                ptr::null_mut(),
+                &mut result,
+                &mut error
+            ),
+            BashkitStatus::Ok
+        );
+        assert_eq!(borrowed(bashkit_result_stdout(result)), b"end\n");
+        bashkit_result_free(result);
+
+        let oversized = vec![b'x'; 65];
+        assert_ne!(
+            bashkit_execute_streaming_stdin(
+                bash,
+                bytes(b"cat"),
+                bytes(&oversized),
+                0,
+                None,
+                ptr::null_mut(),
+                &mut result,
+                &mut error
+            ),
+            BashkitStatus::Ok
+        );
+        assert!(result.is_null());
+        assert!(error_message(error).contains("65"));
+        bashkit_free(bash);
+    }
+}
+
 unsafe fn borrowed(value: BashkitBytes) -> Vec<u8> {
     if value.len == 0 {
         Vec::new()

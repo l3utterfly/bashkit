@@ -131,6 +131,14 @@ header and capture/delivery contract; ABI tests add reentry and failure recovery
 The combined runtime test covers immediate/cross-thread replies, live sinks,
 capture/discard/truncation, caller affinity and recursive streaming entry.
 
+`bashkit_execute_streaming_stdin` (capability `stdin`) is the same entry point
+with finite script stdin followed by EOF, passed through `ExecOptions::stdin`.
+Stdin is copied before execution and bounded by the instance's
+`max_input_bytes`, like the script, so an embedder cannot bypass the input limit
+through the second buffer. A zero-length view is EOF and may have a NULL
+pointer. The ABI test covers `read`/`cat` consumption, binary bytes, empty input
+and the size bound.
+
 ## Deferred surface
 
 Custom builtins, asynchronous shell execution,
