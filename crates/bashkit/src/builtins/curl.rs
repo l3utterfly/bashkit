@@ -80,17 +80,154 @@ struct CurlDataPart {
 /// - --compressed decompression is size-limited to prevent zip bombs
 pub struct Curl;
 
+/// Options followed by a value, supported or not, so that a value is never
+/// taken for the URL and `-sSLo FILE` splits where curl and wget split it.
+const CURL_VALUE_OPTIONS: &str = "AbCcDdEeFHhKmoPQrTtUuwXxYyz";
+const CURL_LONG_VALUE_OPTIONS: &[&str] = &[
+    "--cacert",
+    "--capath",
+    "--cert",
+    "--cert-type",
+    "--ciphers",
+    "--config",
+    "--connect-timeout",
+    "--connect-to",
+    "--continue-at",
+    "--cookie",
+    "--cookie-jar",
+    "--data",
+    "--data-ascii",
+    "--data-binary",
+    "--data-raw",
+    "--data-urlencode",
+    "--dump-header",
+    "--form",
+    "--form-string",
+    "--header",
+    "--interface",
+    "--json",
+    "--key",
+    "--keepalive-time",
+    "--limit-rate",
+    "--max-filesize",
+    "--max-redirs",
+    "--max-time",
+    "--noproxy",
+    "--output",
+    "--output-dir",
+    "--proto",
+    "--proto-redir",
+    "--proxy",
+    "--proxy-user",
+    "--range",
+    "--referer",
+    "--request",
+    "--resolve",
+    "--retry",
+    "--retry-delay",
+    "--retry-max-time",
+    "--socks5",
+    "--speed-limit",
+    "--speed-time",
+    "--stderr",
+    "--tls-max",
+    "--unix-socket",
+    "--upload-file",
+    "--user",
+    "--user-agent",
+    "--write-out",
+];
+// `n` starts wget's two-letter options: -nv, -nc, -nd, ...
+const WGET_VALUE_OPTIONS: &str = "AaBDeIilnOoPQRTtUwX";
+const WGET_LONG_VALUE_OPTIONS: &[&str] = &[
+    "--accept",
+    "--append-output",
+    "--body-data",
+    "--ca-certificate",
+    "--connect-timeout",
+    "--directory-prefix",
+    "--header",
+    "--input-file",
+    "--level",
+    "--limit-rate",
+    "--load-cookies",
+    "--max-redirect",
+    "--method",
+    "--output-document",
+    "--output-file",
+    "--password",
+    "--post-data",
+    "--post-file",
+    "--progress",
+    "--quota",
+    "--read-timeout",
+    "--referer",
+    "--reject",
+    "--save-cookies",
+    "--timeout",
+    "--tries",
+    "--user",
+    "--user-agent",
+    "--wait",
+    "--waitretry",
+];
+
+fn takes_value(option: &str, short: &str, long: &[&str]) -> bool {
+    match option.strip_prefix('-') {
+        Some(letter) if letter.len() == 1 => short.contains(letter),
+        _ => long.contains(&option),
+    }
+}
+
+/// Write bundled options out in full: `-sSLo FILE` becomes `-s -S -L -o FILE`,
+/// `-XPUT` becomes `-X PUT` and `--output=FILE` becomes `--output FILE`.
+fn split_options(args: &[String], short: &str, long: &[&str]) -> Vec<String> {
+    let mut split = Vec::with_capacity(args.len());
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        let mut value_follows = false;
+        if let Some(letters) = arg.strip_prefix('-').filter(|rest| !rest.starts_with('-')) {
+            if letters.is_empty() {
+                split.push(arg.clone());
+            }
+            for (at, letter) in letters.char_indices() {
+                split.push(format!("-{letter}"));
+                if short.contains(letter) {
+                    let value = &letters[at + letter.len_utf8()..];
+                    value_follows = value.is_empty();
+                    if !value.is_empty() {
+                        split.push(value.to_string());
+                    }
+                    break;
+                }
+            }
+        } else if let Some((name, value)) =
+            arg.split_once('=').filter(|(name, _)| long.contains(name))
+        {
+            split.extend([name.to_string(), value.to_string()]);
+        } else {
+            value_follows = long.contains(&arg.as_str());
+            split.push(arg.clone());
+        }
+        if value_follows {
+            split.extend(args.next().cloned());
+        }
+    }
+    split
+}
+
 #[async_trait]
 impl Builtin for Curl {
     async fn execute(&self, ctx: Context<'_>) -> Result<ExecResult> {
         if let Some(r) = super::check_help_version(
             ctx.args,
-            "Usage: curl [OPTIONS] URL\nTransfer data from or to a server.\n\n  -s, --silent\tsilent mode\n  -o FILE\twrite output to FILE\n  -X METHOD\trequest method (GET, POST, PUT, DELETE, HEAD)\n  -d, --data DATA\tsend data; @file strips CR/LF\n  --data-raw DATA\tsend literal data; @ has no special meaning\n  --data-binary DATA\tsend binary data; @file is verbatim\n  --data-urlencode DATA\tURL-encode data or @file contents\n  -G, --get\tappend data options to the URL query\n  -H, --header HEADER\tadd header (\"Name: Value\")\n  -I, --head\tfetch headers only\n  -f, --fail\tfail silently on HTTP errors\n  -L, --location\tfollow redirects\n  -w, --write-out FORMAT\twrite output format after transfer\n  --compressed\trequest and decompress compressed response\n  -u, --user USER:PASS\tbasic authentication\n  -A, --user-agent STRING\tcustom user agent\n  -e, --referer URL\treferer URL\n  -m, --max-time SECONDS\tmaximum time for operation\n  --connect-timeout SECONDS\tconnection timeout\n  -F, --form FIELD\tmultipart form data\n  -v, --verbose\tverbose output\n  --help\tdisplay this help and exit\n  --version\toutput version information and exit\n",
+            "Usage: curl [OPTIONS] URL\nTransfer data from or to a server.\n\n  -s, --silent\tsilent mode\n  -o, --output FILE\twrite output to FILE\n  -O, --remote-name\twrite output to a file named as in the URL\n  -X METHOD\trequest method (GET, POST, PUT, DELETE, HEAD)\n  -d, --data DATA\tsend data; @file strips CR/LF\n  --data-raw DATA\tsend literal data; @ has no special meaning\n  --data-binary DATA\tsend binary data; @file is verbatim\n  --data-urlencode DATA\tURL-encode data or @file contents\n  -G, --get\tappend data options to the URL query\n  -H, --header HEADER\tadd header (\"Name: Value\")\n  -I, --head\tfetch headers only\n  -f, --fail\tfail silently on HTTP errors\n  -L, --location\tfollow redirects\n  -w, --write-out FORMAT\twrite output format after transfer\n  --compressed\trequest and decompress compressed response\n  -u, --user USER:PASS\tbasic authentication\n  -A, --user-agent STRING\tcustom user agent\n  -e, --referer URL\treferer URL\n  -m, --max-time SECONDS\tmaximum time for operation\n  --connect-timeout SECONDS\tconnection timeout\n  -F, --form FIELD\tmultipart form data\n  -v, --verbose\tverbose output\n  --help\tdisplay this help and exit\n  --version\toutput version information and exit\n",
             Some("curl 8.7.1 (bashkit)"),
         ) {
             return Ok(r);
         }
         // Parse arguments
+        let args = split_options(ctx.args, CURL_VALUE_OPTIONS, CURL_LONG_VALUE_OPTIONS);
         let mut silent = false;
         let mut verbose = false;
         let mut output_file: Option<String> = None;
@@ -100,6 +237,7 @@ impl Builtin for Curl {
         let mut head_only = false;
         let mut fail_on_error = false;
         let mut follow_redirects = false;
+        let mut remote_name = false;
         let mut write_out: Option<String> = None;
         let mut compressed = false;
         let mut user_auth: Option<String> = None;
@@ -114,8 +252,8 @@ impl Builtin for Curl {
         let mut data_implies_post = false;
 
         let mut i = 0;
-        while i < ctx.args.len() {
-            let arg = &ctx.args[i];
+        while i < args.len() {
+            let arg = &args[i];
             match arg.as_str() {
                 "-s" | "--silent" => silent = true,
                 "-v" | "--verbose" => verbose = true,
@@ -127,55 +265,56 @@ impl Builtin for Curl {
                     method = "HEAD".to_string();
                     explicit_method = true;
                 }
-                "-o" => {
+                "-O" | "--remote-name" => remote_name = true,
+                "-o" | "--output" => {
                     i += 1;
-                    if i < ctx.args.len() {
-                        output_file = Some(ctx.args[i].clone());
+                    if i < args.len() {
+                        output_file = Some(args[i].clone());
                     }
                 }
-                "-X" => {
+                "-X" | "--request" => {
                     i += 1;
-                    if i < ctx.args.len() {
-                        method = ctx.args[i].clone().to_uppercase();
+                    if i < args.len() {
+                        method = args[i].clone().to_uppercase();
                         explicit_method = true;
                     }
                 }
                 "-d" | "--data" => {
                     i += 1;
-                    if i < ctx.args.len() {
+                    if i < args.len() {
                         data_parts.push(CurlDataPart {
                             kind: CurlDataKind::Data,
-                            value: ctx.args[i].clone(),
+                            value: args[i].clone(),
                         });
                         data_implies_post = true;
                     }
                 }
                 "--data-raw" => {
                     i += 1;
-                    if i < ctx.args.len() {
+                    if i < args.len() {
                         data_parts.push(CurlDataPart {
                             kind: CurlDataKind::Raw,
-                            value: ctx.args[i].clone(),
+                            value: args[i].clone(),
                         });
                         data_implies_post = true;
                     }
                 }
                 "--data-binary" => {
                     i += 1;
-                    if i < ctx.args.len() {
+                    if i < args.len() {
                         data_parts.push(CurlDataPart {
                             kind: CurlDataKind::Binary,
-                            value: ctx.args[i].clone(),
+                            value: args[i].clone(),
                         });
                         data_implies_post = true;
                     }
                 }
                 "--data-urlencode" => {
                     i += 1;
-                    if i < ctx.args.len() {
+                    if i < args.len() {
                         data_parts.push(CurlDataPart {
                             kind: CurlDataKind::UrlEncode,
-                            value: ctx.args[i].clone(),
+                            value: args[i].clone(),
                         });
                         data_implies_post = true;
                     }
@@ -183,94 +322,59 @@ impl Builtin for Curl {
                 "-G" | "--get" => get_mode = true,
                 "-H" | "--header" => {
                     i += 1;
-                    if i < ctx.args.len() {
-                        headers.push(ctx.args[i].clone());
+                    if i < args.len() {
+                        headers.push(args[i].clone());
                     }
                 }
                 "-w" | "--write-out" => {
                     i += 1;
-                    if i < ctx.args.len() {
-                        write_out = Some(ctx.args[i].clone());
+                    if i < args.len() {
+                        write_out = Some(args[i].clone());
                     }
                 }
                 "-u" | "--user" => {
                     i += 1;
-                    if i < ctx.args.len() {
-                        user_auth = Some(ctx.args[i].clone());
+                    if i < args.len() {
+                        user_auth = Some(args[i].clone());
                     }
                 }
                 "-A" | "--user-agent" => {
                     i += 1;
-                    if i < ctx.args.len() {
-                        user_agent = Some(ctx.args[i].clone());
+                    if i < args.len() {
+                        user_agent = Some(args[i].clone());
                     }
                 }
                 "-e" | "--referer" => {
                     i += 1;
-                    if i < ctx.args.len() {
-                        referer = Some(ctx.args[i].clone());
+                    if i < args.len() {
+                        referer = Some(args[i].clone());
                     }
                 }
                 "-m" | "--max-time" => {
                     i += 1;
-                    if i < ctx.args.len() {
-                        max_time = ctx.args[i].parse().ok();
+                    if i < args.len() {
+                        max_time = args[i].parse().ok();
                     }
                 }
                 "--connect-timeout" => {
                     i += 1;
-                    if i < ctx.args.len() {
-                        connect_timeout = ctx.args[i].parse().ok();
+                    if i < args.len() {
+                        connect_timeout = args[i].parse().ok();
                     }
                 }
                 "-F" | "--form" => {
                     i += 1;
-                    if i < ctx.args.len() {
-                        form_fields.push(ctx.args[i].clone());
+                    if i < args.len() {
+                        form_fields.push(args[i].clone());
                         data_implies_post = true;
                     }
-                }
-                _ if arg.starts_with("-d") && arg.len() > 2 => {
-                    data_parts.push(CurlDataPart {
-                        kind: CurlDataKind::Data,
-                        value: arg[2..].to_string(),
-                    });
-                    data_implies_post = true;
-                }
-                _ if arg.starts_with("--data=") => {
-                    data_parts.push(CurlDataPart {
-                        kind: CurlDataKind::Data,
-                        value: arg[7..].to_string(),
-                    });
-                    data_implies_post = true;
-                }
-                _ if arg.starts_with("--data-raw=") => {
-                    data_parts.push(CurlDataPart {
-                        kind: CurlDataKind::Raw,
-                        value: arg[11..].to_string(),
-                    });
-                    data_implies_post = true;
-                }
-                _ if arg.starts_with("--data-binary=") => {
-                    data_parts.push(CurlDataPart {
-                        kind: CurlDataKind::Binary,
-                        value: arg[14..].to_string(),
-                    });
-                    data_implies_post = true;
-                }
-                _ if arg.starts_with("--data-urlencode=") => {
-                    data_parts.push(CurlDataPart {
-                        kind: CurlDataKind::UrlEncode,
-                        value: arg[17..].to_string(),
-                    });
-                    data_implies_post = true;
                 }
                 _ if !arg.starts_with('-') => {
                     url = Some(arg.clone());
                 }
-                _ => {
-                    // Ignore unknown options for compatibility
-                }
+                // Ignore unsupported options for compatibility, with their value
+                _ if takes_value(arg, CURL_VALUE_OPTIONS, CURL_LONG_VALUE_OPTIONS) => i += 1,
+                _ => {}
             }
             i += 1;
         }
@@ -287,6 +391,13 @@ impl Builtin for Curl {
                 return Ok(ExecResult::err("curl: no URL specified\n".to_string(), 3));
             }
         };
+
+        #[cfg(feature = "http_client")]
+        if remote_name && output_file.is_none() {
+            output_file = Some(extract_filename_from_url(&url));
+        }
+        #[cfg(not(feature = "http_client"))]
+        let _ = remote_name;
 
         // Validate multipart field names early to reject injection attempts
         // even when network is not configured (defense in depth).
@@ -981,18 +1092,9 @@ async fn execute_curl_request(
                         .iter()
                         .find(|(k, _)| k.eq_ignore_ascii_case("location"))
                     {
-                        let prev_url = current_url.clone();
-                        current_url = resolve_redirect_url(&prev_url, location);
-
-                        // THREAT[TM-NET]: Strip sensitive headers on cross-origin
-                        // redirect to prevent credential leakage (issue #998).
-                        if !same_origin(&prev_url, &current_url) {
-                            current_headers.retain(|(name, _)| {
-                                !SENSITIVE_HEADERS
-                                    .iter()
-                                    .any(|s| name.eq_ignore_ascii_case(s))
-                            });
-                        }
+                        let next_url = resolve_redirect_url(&current_url, location);
+                        strip_cross_origin_headers(&current_url, &next_url, &mut current_headers);
+                        current_url = next_url;
 
                         // THREAT[TM-NET]: Convert POST to GET on 301/302/303
                         // per HTTP spec — drop body (issue #998).
@@ -1052,15 +1154,15 @@ async fn execute_curl_request(
                         header_output.push_str(&format!("{}: {}\r\n", name, value));
                     }
                     header_output.push_str("\r\n");
-                    header_output
+                    header_output.into_bytes()
                 } else {
-                    String::from_utf8_lossy(&body_bytes).into_owned()
+                    body_bytes
                 };
 
                 // Write to file if -o specified
-                if let Some(file_path) = output_file {
+                if let Some(file_path) = output_file.filter(|file| *file != "-") {
                     let full_path = resolve_path(ctx.cwd, file_path);
-                    if let Err(e) = ctx.fs.write_file(&full_path, output.as_bytes()).await {
+                    if let Err(e) = save_response(ctx, &full_path, &output).await {
                         return Ok(ExecResult::err(
                             format!("curl: failed to write to {}: {}\n", file_path, e),
                             23,
@@ -1075,13 +1177,14 @@ async fn execute_curl_request(
                 }
 
                 // Append write-out format if specified
-                let mut final_output = verbose_output;
-                final_output.push_str(&output);
+                let size = output.len();
+                let mut final_output = verbose_output.into_bytes();
+                final_output.extend(output);
                 if let Some(fmt) = write_out {
-                    final_output.push_str(&format_write_out(fmt, &response, output.len()));
+                    final_output.extend(format_write_out(fmt, &response, size).into_bytes());
                 }
 
-                return Ok(ExecResult::ok(final_output));
+                return Ok(ExecResult::ok_bytes(final_output));
             }
             Err(e) => {
                 return Ok(curl_network_error_result(e));
@@ -1139,6 +1242,29 @@ fn resolve_redirect_url(base: &str, location: &str) -> String {
         }
         location.to_string()
     }
+}
+
+/// THREAT[TM-NET]: Strip sensitive headers on cross-origin redirect to prevent
+/// credential leakage (issue #998).
+#[cfg(feature = "http_client")]
+fn strip_cross_origin_headers(from: &str, to: &str, headers: &mut Vec<(String, String)>) {
+    if !same_origin(from, to) {
+        headers.retain(|(name, _)| {
+            !SENSITIVE_HEADERS
+                .iter()
+                .any(|s| name.eq_ignore_ascii_case(s))
+        });
+    }
+}
+
+/// Save a download. `-o /dev/null` discards it, also on a mounted host root,
+/// where the device is not a file that can be replaced.
+#[cfg(feature = "http_client")]
+async fn save_response(ctx: &Context<'_>, path: &std::path::Path, bytes: &[u8]) -> Result<()> {
+    if path == std::path::Path::new("/dev/null") {
+        return Ok(());
+    }
+    ctx.fs.write_file(path, bytes).await
 }
 
 /// Check if two URLs have the same origin (scheme + host + port).
@@ -1283,14 +1409,16 @@ impl Builtin for Wget {
     async fn execute(&self, ctx: Context<'_>) -> Result<ExecResult> {
         if let Some(r) = super::check_help_version(
             ctx.args,
-            "Usage: wget [OPTIONS] URL\nDownload files from the web.\n\n  -q, --quiet\tquiet mode\n  -O FILE\twrite output to FILE (use '-' for stdout)\n  --spider\tdon't download, just check if URL exists\n  --header \"H: V\"\tadd custom header\n  -U, --user-agent STRING\tcustom user agent\n  --post-data DATA\tPOST data with request\n  -t, --tries NUM\tnumber of retries\n  -T, --timeout SECONDS\ttimeout for all operations\n  --connect-timeout SECONDS\tconnection timeout\n  --help\tdisplay this help and exit\n  --version\toutput version information and exit\n",
+            "Usage: wget [OPTIONS] URL\nDownload files from the web.\n\n  -q, --quiet\tquiet mode\n  -O FILE\twrite output to FILE (use '-' for stdout)\n  -P, --directory-prefix DIR\tsave files in DIR\n  --spider\tdon't download, just check if URL exists\n  --header \"H: V\"\tadd custom header\n  -U, --user-agent STRING\tcustom user agent\n  --post-data DATA\tPOST data with request\n  -t, --tries NUM\tnumber of retries\n  -T, --timeout SECONDS\ttimeout for all operations\n  --connect-timeout SECONDS\tconnection timeout\n  --help\tdisplay this help and exit\n  --version\toutput version information and exit\n",
             Some("GNU Wget 1.21 (bashkit)"),
         ) {
             return Ok(r);
         }
         // Parse arguments
+        let args = split_options(ctx.args, WGET_VALUE_OPTIONS, WGET_LONG_VALUE_OPTIONS);
         let mut quiet = false;
         let mut output_file: Option<String> = None;
+        let mut directory: Option<String> = None;
         let mut spider = false;
         let mut headers: Vec<String> = Vec::new();
         let mut user_agent: Option<String> = None;
@@ -1300,33 +1428,33 @@ impl Builtin for Wget {
         let mut url: Option<String> = None;
 
         let mut i = 0;
-        while i < ctx.args.len() {
-            let arg = &ctx.args[i];
+        while i < args.len() {
+            let arg = &args[i];
             match arg.as_str() {
                 "-q" | "--quiet" => quiet = true,
                 "--spider" => spider = true,
-                "-O" => {
+                "-O" | "--output-document" => {
                     i += 1;
-                    if i < ctx.args.len() {
-                        output_file = Some(ctx.args[i].clone());
+                    if i < args.len() {
+                        output_file = Some(args[i].clone());
                     }
                 }
                 "--header" => {
                     i += 1;
-                    if i < ctx.args.len() {
-                        headers.push(ctx.args[i].clone());
+                    if i < args.len() {
+                        headers.push(args[i].clone());
                     }
                 }
                 "-U" | "--user-agent" => {
                     i += 1;
-                    if i < ctx.args.len() {
-                        user_agent = Some(ctx.args[i].clone());
+                    if i < args.len() {
+                        user_agent = Some(args[i].clone());
                     }
                 }
                 "--post-data" => {
                     i += 1;
-                    if i < ctx.args.len() {
-                        post_data = Some(ctx.args[i].clone());
+                    if i < args.len() {
+                        post_data = Some(args[i].clone());
                     }
                 }
                 "-t" | "--tries" => {
@@ -1335,22 +1463,26 @@ impl Builtin for Wget {
                 }
                 "-T" | "--timeout" => {
                     i += 1;
-                    if i < ctx.args.len() {
-                        timeout = ctx.args[i].parse().ok();
+                    if i < args.len() {
+                        timeout = args[i].parse().ok();
                     }
                 }
                 "--connect-timeout" => {
                     i += 1;
-                    if i < ctx.args.len() {
-                        connect_timeout = ctx.args[i].parse().ok();
+                    if i < args.len() {
+                        connect_timeout = args[i].parse().ok();
                     }
+                }
+                "-P" | "--directory-prefix" => {
+                    i += 1;
+                    directory = args.get(i).cloned();
                 }
                 _ if !arg.starts_with('-') => {
                     url = Some(arg.clone());
                 }
-                _ => {
-                    // Ignore unknown options
-                }
+                // Ignore unsupported options, with their value
+                _ if takes_value(arg, WGET_VALUE_OPTIONS, WGET_LONG_VALUE_OPTIONS) => i += 1,
+                _ => {}
             }
             i += 1;
         }
@@ -1373,6 +1505,7 @@ impl Builtin for Wget {
                     quiet,
                     spider,
                     output_file.as_deref(),
+                    directory.as_deref(),
                     &headers,
                     user_agent.as_deref(),
                     post_data.as_deref(),
@@ -1388,6 +1521,7 @@ impl Builtin for Wget {
         let _ = (
             quiet,
             output_file,
+            directory,
             spider,
             headers,
             user_agent,
@@ -1417,6 +1551,7 @@ async fn execute_wget_request(
     quiet: bool,
     spider: bool,
     output_file: Option<&str>,
+    directory: Option<&str>,
     headers: &[String],
     user_agent: Option<&str>,
     post_data: Option<&str>,
@@ -1442,7 +1577,7 @@ async fn execute_wget_request(
     }
 
     // Determine method and body
-    let (method, body) = if spider {
+    let (mut method, mut body) = if spider {
         (Method::Head, None)
     } else if post_data.is_some() {
         (Method::Post, post_data.map(|d| d.as_bytes()))
@@ -1450,16 +1585,46 @@ async fn execute_wget_request(
         (Method::Get, None)
     };
 
-    let result = ctx
-        .run_budgeted(http_client.request_with_timeouts(
-            method,
-            url,
-            body,
-            &header_pairs,
-            timeout,
-            connect_timeout,
-        ))
-        .await?;
+    // wget follows redirects by default. Each hop is a request of its own, so
+    // the allowlist and the private address check see every address.
+    let mut current_url = url.to_string();
+    let mut redirect_count = 0;
+    let result = loop {
+        let result = ctx
+            .run_budgeted(http_client.request_with_timeouts(
+                method,
+                &current_url,
+                body,
+                &header_pairs,
+                timeout,
+                connect_timeout,
+            ))
+            .await?;
+        let next_url = match &result {
+            Ok(response) if matches!(response.status, 301 | 302 | 303 | 307 | 308) => response
+                .headers
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case("location"))
+                .map(|(_, location)| resolve_redirect_url(&current_url, location)),
+            _ => None,
+        };
+        let (Some(next_url), Ok(response)) = (next_url, &result) else {
+            break result;
+        };
+        redirect_count += 1;
+        if redirect_count > MAX_REDIRECTS {
+            return Ok(ExecResult::err(
+                format!("wget: {MAX_REDIRECTS} redirections exceeded.\n"),
+                8,
+            ));
+        }
+        if matches!(response.status, 301..=303) && matches!(method, Method::Post) {
+            method = Method::Get;
+            body = None;
+        }
+        strip_cross_origin_headers(&current_url, &next_url, &mut header_pairs);
+        current_url = next_url;
+    };
 
     match result {
         Ok(response) => {
@@ -1487,16 +1652,33 @@ async fn execute_wget_request(
                 }
             }
 
+            if response.status >= 400 {
+                return Ok(ExecResult::err(
+                    format!("wget: server returned error: HTTP {}\n", response.status),
+                    8,
+                ));
+            }
+
             // Determine output filename
             let output_path = if let Some(file) = output_file {
                 if file == "-" {
                     // Output to stdout
-                    return Ok(ExecResult::ok(response.body_string()));
+                    return Ok(ExecResult::ok_bytes(response.body));
                 }
                 file.to_string()
             } else {
                 // Extract filename from URL
-                extract_filename_from_url(url)
+                let name = extract_filename_from_url(url);
+                match directory {
+                    Some(directory) => {
+                        let full = resolve_path(ctx.cwd, directory);
+                        if let Err(e) = ctx.fs.mkdir(&full, true).await {
+                            return Ok(ExecResult::err(format!("wget: {}: {}\n", directory, e), 1));
+                        }
+                        format!("{}/{}", directory.trim_end_matches('/'), name)
+                    }
+                    None => name,
+                }
             };
 
             // Progress output
@@ -1522,7 +1704,7 @@ async fn execute_wget_request(
 
             // Write to file
             let full_path = resolve_path(ctx.cwd, &output_path);
-            if let Err(e) = ctx.fs.write_file(&full_path, &response.body).await {
+            if let Err(e) = save_response(ctx, &full_path, &response.body).await {
                 return Ok(ExecResult::err(
                     format!("wget: failed to write to {}: {}\n", output_path, e),
                     1,

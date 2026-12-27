@@ -119,6 +119,8 @@ pub struct RealFs {
     /// Canonicalized root directory on the host.
     root: PathBuf,
     mode: RealFsMode,
+    /// Largest file one read may load, `u64::MAX` for no cap.
+    max_read_bytes: u64,
 }
 
 impl RealFs {
@@ -138,7 +140,11 @@ impl RealFs {
                 format!("realfs root is not a directory: {}", root.display()),
             ));
         }
-        Ok(Self { root, mode })
+        Ok(Self {
+            root,
+            mode,
+            max_read_bytes: u64::MAX,
+        })
     }
 
     /// Open a RealFs backend without blocking the async runtime.
@@ -158,7 +164,11 @@ impl RealFs {
                 format!("realfs root is not a directory: {}", root.display()),
             ));
         }
-        Ok(Self { root, mode })
+        Ok(Self {
+            root,
+            mode,
+            max_read_bytes: u64::MAX,
+        })
     }
 
     /// Resolve a virtual path to a real host path, ensuring it stays under root.
@@ -426,6 +436,67 @@ impl RealFs {
         result
     }
 
+    /// Cap the size of a file one read may load. A read returns the whole file,
+    /// so without a cap `head -1` of a huge host file fills the host's memory.
+    /// Copying and appending stream, and are not capped.
+    pub fn with_max_read_bytes(mut self, bytes: u64) -> Self {
+        self.max_read_bytes = bytes;
+        self
+    }
+
+    /// THREAT[TM-DOS-003]: a mount that covers `/dev` hides the sandbox's own
+    /// bounded devices, and the host's never end. Serve what the sandbox
+    /// serves, and refuse every other special file: a FIFO, a terminal or a
+    /// socket could block the read for good.
+    fn read_special(real: &Path) -> std::io::Result<Vec<u8>> {
+        #[cfg(unix)]
+        match real.to_str() {
+            Some("/dev/null") => return Ok(Vec::new()),
+            Some("/dev/zero") => return Ok(vec![0; super::memory::DEV_ZERO_READ_BYTES]),
+            Some("/dev/urandom" | "/dev/random") => {
+                let mut bytes = vec![0; super::memory::DEV_RANDOM_READ_BYTES];
+                getrandom::fill(&mut bytes)
+                    .map_err(|_| IoError::other("random device unavailable"))?;
+                return Ok(bytes);
+            }
+            _ => {}
+        }
+        #[cfg(not(unix))]
+        let _ = real;
+        Err(IoError::new(ErrorKind::InvalidInput, "Not a regular file"))
+    }
+
+    async fn read_regular(&self, real: &Path) -> std::io::Result<Vec<u8>> {
+        use tokio::io::AsyncReadExt;
+
+        let too_large = || {
+            IoError::new(
+                ErrorKind::FileTooLarge,
+                format!(
+                    "File too large to read here (over {} MB)",
+                    self.max_read_bytes / 1_000_000
+                ),
+            )
+        };
+        let file = tokio::fs::File::open(real).await?;
+        let size = file.metadata().await?.len();
+        if size > self.max_read_bytes {
+            return Err(too_large());
+        }
+        // The size is only a hint: files in /proc report none or an absurd one,
+        // and a log can grow while it is read.
+        let mut data = Vec::new();
+        data.try_reserve_exact(usize::try_from(size).unwrap_or(usize::MAX))
+            .map_err(|_| IoError::from(ErrorKind::OutOfMemory))?;
+        file.take(self.max_read_bytes.saturating_add(1))
+            .read_to_end(&mut data)
+            .await?;
+        if data.len() as u64 > self.max_read_bytes {
+            return Err(too_large());
+        }
+        Ok(data)
+    }
+
     /// Get the root directory path.
     pub fn root(&self) -> &Path {
         &self.root
@@ -509,15 +580,14 @@ fn normalize_host_path(path: &Path) -> PathBuf {
 impl FsBackend for RealFs {
     async fn read(&self, path: &Path) -> Result<Vec<u8>> {
         let real = self.resolve_no_follow(path).await?;
-        if tokio::fs::symlink_metadata(&real)
-            .await?
-            .file_type()
-            .is_symlink()
-        {
+        let file_type = tokio::fs::symlink_metadata(&real).await?.file_type();
+        if file_type.is_symlink() {
             return Err(IoError::new(ErrorKind::NotFound, "file not found").into());
         }
-        let data = tokio::fs::read(&real).await?;
-        Ok(data)
+        if !file_type.is_file() && !file_type.is_dir() {
+            return Ok(Self::read_special(&real)?);
+        }
+        Ok(self.read_regular(&real).await?)
     }
 
     async fn write(&self, path: &Path, content: &[u8]) -> Result<()> {

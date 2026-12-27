@@ -609,7 +609,10 @@ impl Touch {
     }
 }
 
-fn parse_touch_timestamp(raw: &str) -> std::result::Result<SystemTime, String> {
+fn parse_touch_timestamp(
+    raw: &str,
+    tz: Option<&String>,
+) -> std::result::Result<SystemTime, String> {
     let (main, seconds) = match raw.split_once('.') {
         Some((main, seconds)) => {
             if seconds.len() != 2 || !seconds.chars().all(|ch| ch.is_ascii_digit()) {
@@ -655,11 +658,21 @@ fn parse_touch_timestamp(raw: &str) -> std::result::Result<SystemTime, String> {
         .parse::<u32>()
         .map_err(|_| format!("touch: invalid date format '{}'\n", raw))?;
 
-    let naive = NaiveDate::from_ymd_opt(year, month, day)
+    // Local time, as `touch -d` and `date` read it. mktime carries fields that
+    // are out of range over, so they are refused first.
+    let local = [
+        year as i64,
+        month as i64,
+        day as i64,
+        hour as i64,
+        minute as i64,
+        seconds as i64,
+    ];
+    let utc = NaiveDate::from_ymd_opt(year, month, day)
         .and_then(|date| date.and_hms_opt(hour, minute, seconds))
+        .and_then(|_| super::Date::new().mktime(tz, local))
+        .and_then(|epoch| DateTime::<Utc>::from_timestamp(epoch, 0))
         .ok_or_else(|| format!("touch: invalid date format '{}'\n", raw))?;
-
-    let utc = DateTime::<Utc>::from_naive_utc_and_offset(naive, Utc);
     Ok(crate::time_compat::from_chrono(utc))
 }
 
@@ -745,7 +758,7 @@ impl Builtin for Touch {
                         let Some(v) = value() else {
                             return fail("touch: option requires an argument -- 't'\n".into());
                         };
-                        match parse_touch_timestamp(&v) {
+                        match parse_touch_timestamp(&v, ctx.env.get("TZ")) {
                             Ok(parsed) => target_time = parsed,
                             Err(err) => return fail(err),
                         }

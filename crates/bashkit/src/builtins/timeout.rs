@@ -35,8 +35,7 @@ use crate::interpreter::ExecResult;
 ///   Otherwise, exit status of command
 ///
 /// Note: In Bashkit's virtual environment, timeout works by wrapping
-/// the command execution in a tokio timeout. Max timeout is 300 seconds
-/// for safety.
+/// the command execution in a tokio timeout. Max timeout is one day.
 pub struct Timeout;
 
 /// Parse a duration string like "30", "30s", "5m", "1h", "1d"
@@ -157,7 +156,7 @@ impl Builtin for Timeout {
     async fn execute(&self, ctx: Context<'_>) -> Result<ExecResult> {
         if let Some(r) = super::check_help_version(
             ctx.args,
-            "Usage: timeout [OPTION] DURATION COMMAND [ARG]...\nStart COMMAND, and kill it if still running after DURATION.\n\nDURATION may be: Ns (seconds), Nm (minutes), Nh (hours), Nd (days).\nDefault unit is seconds. Maximum timeout is 300 seconds.\n\n  -k DURATION\tsend KILL signal after DURATION if command still running\n  -s SIGNAL\tspecify the signal to send (ignored, always uses timeout)\n  --preserve-status\texit with the command's status even on timeout\n  --help\tdisplay this help and exit\n  --version\toutput version information and exit\n",
+            "Usage: timeout [OPTION] DURATION COMMAND [ARG]...\nStart COMMAND, and kill it if still running after DURATION.\n\nDURATION may be: Ns (seconds), Nm (minutes), Nh (hours), Nd (days).\nDefault unit is seconds. Maximum timeout is one day.\n\n  -k DURATION\tsend KILL signal after DURATION if command still running\n  -s SIGNAL\tspecify the signal to send (ignored, always uses timeout)\n  --preserve-status\texit with the command's status even on timeout\n  --help\tdisplay this help and exit\n  --version\toutput version information and exit\n",
             Some("timeout (bashkit) 0.1"),
         ) {
             return Ok(r);
@@ -269,14 +268,14 @@ mod tests {
 
     #[test]
     fn test_parse_duration_hours() {
-        // Capped at MAX_TIMEOUT_SECONDS (300)
-        assert_eq!(parse_duration("1h"), Some(Duration::from_secs(300)));
+        assert_eq!(parse_duration("1h"), Some(Duration::from_secs(3_600)));
     }
 
     #[test]
     fn test_parse_duration_days() {
-        // Capped at MAX_TIMEOUT_SECONDS (300)
-        assert_eq!(parse_duration("1d"), Some(Duration::from_secs(300)));
+        assert_eq!(parse_duration("1d"), Some(Duration::from_secs(86_400)));
+        // Capped at MAX_TIMEOUT_SECONDS
+        assert_eq!(parse_duration("2d"), Some(Duration::from_secs(86_400)));
     }
 
     #[test]

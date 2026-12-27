@@ -31,7 +31,7 @@ impl Builtin for Sleep {
     async fn execute(&self, ctx: Context<'_>) -> Result<ExecResult> {
         if let Some(r) = Self::check_help(
             ctx.args,
-            "Usage: sleep SECONDS\nPause for SECONDS seconds.\nSECONDS may be a floating-point number. Maximum duration is 60 seconds.\n\n  --help\tdisplay this help and exit\n  --version\toutput version information and exit\n",
+            "Usage: sleep SECONDS\nPause for SECONDS seconds.\nSECONDS may be a floating-point number. Maximum duration is one day.\n\n  --help\tdisplay this help and exit\n  --version\toutput version information and exit\n",
             Some("sleep (bashkit) 0.1"),
         ) {
             return Ok(r);

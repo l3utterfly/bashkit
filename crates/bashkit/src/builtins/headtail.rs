@@ -305,7 +305,21 @@ async fn run(cmd: &str, ctx: Context<'_>) -> Result<ExecResult> {
             } else {
                 vfs_join(ctx.cwd, file)
             };
-            match ctx.fs.read_file(&path).await {
+            // A read of an endless device is bounded, so `head -c N` has the
+            // amount it asked for made here, within dd's cap.
+            let generated = match (opts.selection, opts.unit) {
+                (Selection::First(count), Unit::Bytes) if count <= super::limits::DD_MAX_BYTES => {
+                    path.to_str()
+                        .and_then(|path| super::dd::device_bytes(path, count))
+                        .and_then(std::result::Result::ok)
+                }
+                _ => None,
+            };
+            let content = match generated {
+                Some(bytes) => Ok(bytes),
+                None => ctx.fs.read_file(&path).await,
+            };
+            match content {
                 Ok(content) => content,
                 Err(e) => {
                     let reason = crate::error::io_error_reason(&e);

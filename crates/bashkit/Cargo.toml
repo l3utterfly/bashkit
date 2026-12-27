@@ -165,6 +165,10 @@ turso_core = { workspace = true, optional = true }
 # Never referenced in code — see the comment in the workspace Cargo.toml.
 branches = { workspace = true, optional = true }
 
+# Roots for HTTPS on Android, whose platform verifier needs a JVM (see network/client.rs).
+[target.'cfg(target_os = "android")'.dependencies]
+webpki-root-certs = { version = "1", optional = true }
+
 [features]
 default = ["bash_tool", "ring", "tzdata"]
 # Named IANA timezone support for the `date` builtin's `TZ=` handling, via the
@@ -229,7 +233,7 @@ jq = [
 ]
 # HTTP client (curl/wget) over rustls. Does NOT imply a crypto backend: pick
 # `ring` (on by default) or `aws-lc-rs`. Enabling neither is a compile error.
-http_client = ["reqwest", "rustls"]
+http_client = ["reqwest", "rustls", "dep:webpki-root-certs"]
 # Crypto backend for the rustls-based HTTP client. Exactly one is used at
 # runtime; `ring` wins when both are on, which keeps Cargo's additive feature
 # unification sound (a consumer asking for `aws-lc-rs` still compiles and still

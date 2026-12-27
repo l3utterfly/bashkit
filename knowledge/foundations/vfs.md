@@ -104,6 +104,9 @@ Do you need a custom filesystem?
   synchronous host filesystem I/O on the runtime worker
 - `RealFs::open` is the async-safe constructor and preserves root validation
   and canonicalization semantics without blocking a current-thread runtime
+- Reads return whole files: `with_max_read_bytes` caps them. Special files never
+  reach the host's endless or blocking devices: `/dev/null`, `/dev/zero` and
+  `/dev/{u,}random` answer as in the VFS, any other is `Not a regular file`
 - The synchronous `RealFs::new` constructor is deprecated and retained only as
   a migration shim
 - Path traversal prevented via canonicalization + root prefix check

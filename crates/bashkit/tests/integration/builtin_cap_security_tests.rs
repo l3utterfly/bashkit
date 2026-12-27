@@ -205,38 +205,38 @@ mod seq_cap {
 
     #[tokio::test]
     async fn over_the_line_cap_reports_and_fails() {
-        let r = run("seq 200000 | wc -l; echo \"${PIPESTATUS[0]}\"").await;
+        let r = run("seq 1200000 | wc -l; echo \"${PIPESTATUS[0]}\"").await;
         assert_eq!(
             r.stdout.split_whitespace().collect::<Vec<_>>(),
-            ["100000", "1"]
+            ["1000000", "1"]
         );
         assert!(
             r.stderr
-                .contains("seq: line limit (100000) exceeded; output truncated")
+                .contains("seq: line limit (1000000) exceeded; output truncated")
         );
     }
 
     #[tokio::test]
     async fn exactly_the_cap_is_not_an_error() {
-        let r = run("seq 100000 | tail -n 1").await;
+        let r = run("seq 1000000 | tail -n 1").await;
         assert_eq!(r.exit_code, 0);
-        assert_eq!(r.stdout, "100000\n");
+        assert_eq!(r.stdout, "1000000\n");
         assert_eq!(r.stderr, "");
     }
 
     #[tokio::test]
     async fn byte_cap_reports_and_fails() {
-        let r = run("seq -s '..........' 1 99999 > /dev/null; echo $?").await;
+        let r = run("seq -s '....................' 1 999999 > /dev/null; echo $?").await;
         assert_eq!(r.stdout, "1\n");
         assert!(
             r.stderr
-                .contains("seq: output byte limit (1048576) exceeded")
+                .contains("seq: output byte limit (16777216) exceeded")
         );
     }
 
     #[tokio::test]
     async fn pipefail_sees_the_truncation() {
-        let r = run("set -o pipefail; seq 200000 | wc -l > /dev/null; echo $?").await;
+        let r = run("set -o pipefail; seq 1200000 | wc -l > /dev/null; echo $?").await;
         assert_eq!(r.stdout, "1\n");
     }
 }

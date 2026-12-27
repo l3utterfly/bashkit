@@ -1,5 +1,13 @@
 # Bashkit Knowledge Update Log
 
+## 2026-12-28
+
+* **Fix**: A RealFs mount of the host root hid the VFS's bounded devices, so `head -c 16 /dev/urandom` read the host's until memory ran out. Special files are now answered or refused by RealFs, and `max_file_read_bytes` caps whole-file reads. `head -c N` of a device returns exactly N.
+* **C API**: Added `network`, `host_timezone` and the remaining limits to config schema v1. HTTPS on Android uses Mozilla's roots, since the platform verifier needs a JVM. See [C API](runtimes/c-api.md).
+* **Fix**: `ls -l` and `touch -t` follow the sandbox `TZ`, as `date` does.
+* **Fix**: `curl` wrote every body as lossy UTF-8, damaging binary downloads, and `wget -O -` did too. Both now read bundled options (`-sSLo f`, `-qO-`, `-XPUT`) and skip the values of options they ignore. `curl` gained `-O`, `--output`, `--request` and `-o -`; `wget` follows redirects, fails on HTTP errors (exit 8) and takes `-P`.
+* **Limits**: `seq` 1M lines / 16 MiB, `find` 16 MiB, `sleep` and `timeout` one day (the execution deadline still ends them).
+
 ## 2026-10-23
 
 * **Finite native host commands**: Added owned C command calls with arguments, effective environment, cwd and binary stdin/results. Input is drained before dispatch and output routed after completion so a shared host interpreter can support finite pipelines. Deadline/cancellation revokes calls; hosts join their workers before releasing context. See [C API](runtimes/c-api.md).

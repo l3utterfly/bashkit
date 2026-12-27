@@ -892,3 +892,289 @@ fn sensitive_path_mounts_when_allowlisted_exactly() {
         let _ = std::fs::remove_dir_all(&home);
     }
 }
+
+/// Runs one script in a session made from `config` and returns its exit code, stdout and stderr.
+fn run_with(config: serde_json::Value, script: &str) -> (i32, String, String) {
+    unsafe {
+        let (mut bash, mut result, mut error) = (ptr::null_mut(), ptr::null_mut(), ptr::null_mut());
+        let status =
+            bashkit_create_json(bytes(config.to_string().as_bytes()), &mut bash, &mut error);
+        assert_eq!(status, BashkitStatus::Ok, "{}", error_message(error));
+        let status = bashkit_execute(bash, bytes(script.as_bytes()), &mut result, &mut error);
+        assert_eq!(status, BashkitStatus::Ok, "{}", error_message(error));
+        let text = |value| String::from_utf8_lossy(&borrowed(value)).into_owned();
+        let output = (
+            bashkit_result_exit_code(result),
+            text(bashkit_result_stdout(result)),
+            text(bashkit_result_stderr(result)),
+        );
+        bashkit_result_free(result);
+        bashkit_free(bash);
+        output
+    }
+}
+
+// A mount of the whole host, as Layla's shell has it, covers the sandbox's own /dev.
+#[cfg(unix)]
+#[test]
+fn endless_and_special_host_files_do_not_block_or_fill_memory() {
+    let host = temp_dir("special");
+    let config = serde_json::json!({
+        "schema_version": 1,
+        "cwd": host,
+        "allowed_mount_paths": ["/"],
+        "mounts": [{"path": "/", "root": "/", "writable": true}],
+    });
+    let fifo = std::ffi::CString::new(host.join("fifo").to_str().unwrap()).unwrap();
+    unsafe extern "C" {
+        fn mkfifo(path: *const std::ffi::c_char, mode: u32) -> i32;
+    }
+    assert_eq!(unsafe { mkfifo(fifo.as_ptr(), 0o600) }, 0);
+    let (code, stdout, stderr) = run_with(
+        config,
+        "head -c 16 /dev/urandom | wc -c
+         head -c 3000000 /dev/zero | wc -c
+         tr -dc a-z < /dev/urandom | head -c 20 | wc -c
+         cat /dev/zero | wc -c
+         cat /dev/null; echo \"null $?\"
+         cat fifo; echo \"fifo $?\"",
+    );
+    assert_eq!(code, 0);
+    assert_eq!(
+        stdout.split_whitespace().collect::<Vec<_>>(),
+        ["16", "3000000", "20", "1048576", "null", "0", "fifo", "1"],
+        "{stderr}"
+    );
+    assert!(stderr.contains("cat: fifo: Not a regular file"), "{stderr}");
+    let _ = std::fs::remove_dir_all(&host);
+}
+
+#[test]
+fn large_host_files_are_refused_not_loaded() {
+    let host = temp_dir("large");
+    // Sparse: the size of a model file without its bytes.
+    std::fs::File::create(host.join("model.gguf"))
+        .unwrap()
+        .set_len(3_000_000_000)
+        .unwrap();
+    std::fs::write(host.join("fits.txt"), vec![b'x'; 2_000_000]).unwrap();
+    let config = serde_json::json!({
+        "schema_version": 1,
+        "cwd": "/data",
+        "allowed_mount_paths": [host],
+        "mounts": [{"path": "/data", "root": host, "writable": true}],
+        "limits": {"max_file_read_bytes": 2_000_000},
+    });
+    let (_, stdout, stderr) = run_with(
+        config,
+        "head -c 4 model.gguf; echo \"large $?\"
+         ls -l model.gguf | awk '{print $2}'
+         wc -c < fits.txt
+         printf x >> fits.txt; cat fits.txt > /dev/null; echo \"over $?\"",
+    );
+    assert_eq!(
+        stdout.split_whitespace().collect::<Vec<_>>(),
+        ["large", "1", "3000000000", "2000000", "over", "1"],
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("File too large to read here (over 2 MB)"),
+        "{stderr}"
+    );
+    let _ = std::fs::remove_dir_all(&host);
+}
+
+#[test]
+fn configured_limits_allow_long_loops_and_word_lists() {
+    let script = "i=0; while [ $i -lt 30000 ]; do i=$((i+1)); done; echo $i
+                  n=0; for x in $(seq 1 150000); do n=$x; done; echo $n";
+    let config = |limits| serde_json::json!({"schema_version": 1, "profile": "interactive", "limits": limits});
+    let (code, stdout, stderr) = run_with(
+        config(serde_json::json!({"timeout_ms": 300_000, "max_word_split_fields": 1_000_000})),
+        script,
+    );
+    assert_eq!((code, stdout.as_str()), (0, "30000\n150000\n"), "{stderr}");
+    // The work budget still ends an endless loop.
+    let config = config(serde_json::json!({"max_work_units": 1_000})).to_string();
+    unsafe {
+        let (mut bash, mut result, mut error) = (ptr::null_mut(), ptr::null_mut(), ptr::null_mut());
+        let status = bashkit_create_json(bytes(config.as_bytes()), &mut bash, &mut error);
+        assert_eq!(status, BashkitStatus::Ok);
+        let status = bashkit_execute(
+            bash,
+            bytes(b"while true; do :; done"),
+            &mut result,
+            &mut error,
+        );
+        assert_eq!(status, BashkitStatus::ExecutionError);
+        assert!(error_message(error).contains("work units"));
+        bashkit_free(bash);
+    }
+}
+
+#[test]
+fn times_follow_the_configured_zone() {
+    let config = |extra: serde_json::Value| {
+        let mut config = serde_json::json!({"schema_version": 1});
+        config
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        config
+    };
+    let script = "touch -t 202607011230 f; date -r f '+%F %H:%M %z'; ls -l f | awk '{print $3, $4}'
+                  date -u -r f +%H:%M; echo \"$TZ\"";
+    let (_, stdout, stderr) = run_with(
+        config(serde_json::json!({"env": {"TZ": "America/New_York"}})),
+        script,
+    );
+    assert_eq!(
+        stdout, "2026-07-01 12:30 -0400\n2026-07-01 12:30\n16:30\nAmerica/New_York\n",
+        "{stderr}"
+    );
+    // The host's zone is used only on request, and never over a given TZ.
+    let (_, stdout, _) = run_with(config(serde_json::json!({})), "echo \"[$TZ]\"");
+    assert_eq!(stdout, "[]\n");
+    let zone = iana_time_zone::get_timezone().unwrap();
+    let (_, stdout, _) = run_with(
+        config(serde_json::json!({"host_timezone": true})),
+        "echo $TZ",
+    );
+    assert_eq!(stdout.trim(), zone);
+    let (_, stdout, _) = run_with(
+        config(serde_json::json!({"host_timezone": true, "env": {"TZ": "Asia/Tokyo"}})),
+        "echo $TZ",
+    );
+    assert_eq!(stdout, "Asia/Tokyo\n");
+}
+
+/// Answers `requests` HTTP requests on loopback and returns the port.
+fn serve(requests: usize) -> u16 {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().take(requests) {
+            let mut stream = stream.unwrap();
+            let mut request = [0; 4096];
+            let read = stream.read(&mut request).unwrap();
+            let line = String::from_utf8_lossy(&request[..read]);
+            let body = format!("got {}", line.split_whitespace().nth(1).unwrap_or_default());
+            let _ = write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+        }
+    });
+    port
+}
+
+#[test]
+fn curl_and_wget_use_the_network_only_as_configured() {
+    let port = serve(2);
+    let script = format!(
+        "curl -s http://127.0.0.1:{port}/a; echo \" $?\"; wget -q -O - http://127.0.0.1:{port}/b; echo \" $?\""
+    );
+    let (_, stdout, stderr) = run_with(
+        serde_json::json!({"schema_version": 1, "network": {"allow_all": true, "allow_private_ips": true}}),
+        &script,
+    );
+    assert_eq!(stdout, "got /a 0\ngot /b 0\n", "{stderr}");
+    for config in [
+        serde_json::json!({"schema_version": 1}),
+        serde_json::json!({"schema_version": 1, "network": {"allow_all": true}}),
+        serde_json::json!({"schema_version": 1, "network": {"allow": ["https://example.com"], "allow_private_ips": true}}),
+    ] {
+        let (_, stdout, _) = run_with(config.clone(), &script);
+        assert!(!stdout.contains("got"), "{config}: {stdout}");
+    }
+}
+
+/// A small site: `/hop` redirects to `/file.bin`, whose bytes are not text; `/none` is a 404.
+fn serve_site() -> u16 {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { return };
+            let mut request = [0; 4096];
+            let read = stream.read(&mut request).unwrap_or_default();
+            let line = String::from_utf8_lossy(&request[..read]).into_owned();
+            let mut words = line.split_whitespace();
+            let (method, path) = (words.next().unwrap_or(""), words.next().unwrap_or(""));
+            let (status, extra, body) = match path {
+                "/hop" => ("302 Found", "Location: /file.bin\r\n", b"moved".to_vec()),
+                "/file.bin" => ("200 OK", "", (0..=255).collect()),
+                "/method" => ("200 OK", "", method.as_bytes().to_vec()),
+                _ => ("404 Not Found", "", b"missing".to_vec()),
+            };
+            let _ = write!(
+                stream,
+                "HTTP/1.1 {status}\r\n{extra}Content-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = stream.write_all(&body);
+        }
+    });
+    port
+}
+
+#[test]
+fn curl_and_wget_download_as_scripts_use_them() {
+    let site = format!("http://127.0.0.1:{}", serve_site());
+    let host = temp_dir("download");
+    let config = serde_json::json!({
+        "schema_version": 1,
+        "cwd": "/data",
+        "env": {"SITE": site},
+        "allowed_mount_paths": [host],
+        "mounts": [{"path": "/data", "root": host, "writable": true}],
+        "network": {"allow_all": true, "allow_private_ips": true},
+    });
+    let expected: Vec<u8> = (0..=255).collect();
+    let mut failures = Vec::new();
+    for (script, file) in [
+        ("curl -sSL -o a $SITE/hop", "a"),
+        ("curl -fsSLo b $SITE/hop", "b"),
+        ("curl -sL $SITE/hop > c", "c"),
+        ("curl -sL $SITE/hop | cat > d", "d"),
+        ("curl --silent --location --output e $SITE/hop", "e"),
+        ("curl -sO $SITE/file.bin && mv file.bin f", "f"),
+        ("curl $SITE/file.bin --retry 3 -so g", "g"),
+        ("wget -q -O h $SITE/hop", "h"),
+        ("wget -qO- $SITE/hop > i", "i"),
+        ("wget -q --output-document=j $SITE/hop", "j"),
+        ("wget -nv $SITE/file.bin && mv file.bin k", "k"),
+        (
+            "wget -q -P sub/dir $SITE/file.bin && mv sub/dir/file.bin l",
+            "l",
+        ),
+        ("wget -q $SITE/hop && mv hop m", "m"),
+    ] {
+        let (code, _, stderr) = run_with(config.clone(), script);
+        let saved = std::fs::read(host.join(file)).unwrap_or_default();
+        if code != 0 || saved != expected {
+            failures.push(format!(
+                "{script}: exit {code}, {} bytes, {stderr}",
+                saved.len()
+            ));
+        }
+    }
+    for (script, output) in [
+        ("curl -sX PUT $SITE/method", "PUT"),
+        ("curl --request DELETE -s $SITE/method", "DELETE"),
+        ("curl -s -o /dev/null -w '%{http_code}' $SITE/none", "404"),
+        ("curl -s -o - $SITE/method", "GET"),
+        ("curl -sfL $SITE/none; echo $?", "22\n"),
+        ("wget -q $SITE/none; echo $?; ls none 2>/dev/null", "8\n"),
+    ] {
+        let (_, stdout, stderr) = run_with(config.clone(), script);
+        if stdout != output {
+            failures.push(format!("{script}: {stdout:?} {stderr}"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    let _ = std::fs::remove_dir_all(&host);
+}

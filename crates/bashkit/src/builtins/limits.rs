@@ -61,7 +61,7 @@ pub(crate) const DIRSTACK_MAX_SIZE: usize = 4096;
 pub(crate) const DIRSTACK_MAX_ENTRY_BYTES: usize = 4096;
 
 /// find: total stdout cap for default and `-printf` output.
-pub(crate) const FIND_MAX_OUTPUT_BYTES: usize = 1_048_576;
+pub(crate) const FIND_MAX_OUTPUT_BYTES: usize = 16 * 1_048_576;
 
 /// mktemp: max name-collision retries before giving up.
 pub(crate) const MKTEMP_MAX_ATTEMPTS: usize = 64;
@@ -85,23 +85,24 @@ pub(crate) const SED_MAX_GROUP_NESTING_DEPTH: usize = 128;
 /// THREAT[TM-DOS]: sed scripts are untrusted text and `:a;ba` never terminates.
 pub(crate) const SED_MAX_CYCLE_STEPS: usize = 1_000;
 
-/// sleep: max sleep duration.
-pub(crate) const SLEEP_MAX_SECONDS: f64 = 60.0;
+/// sleep: max sleep duration. The execution deadline and cancellation end a
+/// sleep as well, so this only bounds the timer.
+pub(crate) const SLEEP_MAX_SECONDS: f64 = 86_400.0;
 
 /// template: max template-expansion recursion depth.
 pub(crate) const TEMPLATE_MAX_DEPTH: usize = 100;
 
-/// timeout: max timeout duration in seconds (5 minutes).
-pub(crate) const TIMEOUT_MAX_SECONDS: u64 = 300;
+/// timeout: max timeout duration in seconds (a day; see `sleep`).
+pub(crate) const TIMEOUT_MAX_SECONDS: u64 = 86_400;
 
 /// yes: max lines and total output bytes per invocation.
 pub(crate) const YES_MAX_LINES: usize = 10_000;
 pub(crate) const YES_MAX_OUTPUT_BYTES: usize = 1_048_576;
 
 /// seq: max lines per invocation.
-pub(crate) const SEQ_MAX_LINES: usize = 100_000;
+pub(crate) const SEQ_MAX_LINES: usize = 1_000_000;
 /// seq: max output bytes per invocation.
-pub(crate) const SEQ_MAX_OUTPUT_BYTES: usize = 1_048_576;
+pub(crate) const SEQ_MAX_OUTPUT_BYTES: usize = 16 * 1_048_576;
 
 /// dd: max bytes one invocation moves (THREAT[TM-DOS-003]: `/dev/zero`
 /// and `/dev/urandom` are unbounded sources).

@@ -180,7 +180,15 @@ x86-64 application cannot load an ARM64 Bashkit library.
   "username": "sandbox",
   "hostname": "bashkit",
   "readonly_filesystem": false,
-  "capture_final_env": true
+  "capture_final_env": true,
+  "host_timezone": false,
+  "network": {
+    "allow": ["https://api.example.com"],
+    "allow_all": false,
+    "allow_private_ips": false,
+    "timeout_ms": 30000,
+    "max_response_bytes": 10485760
+  }
 }
 ```
 
@@ -189,7 +197,16 @@ through `files`; use `bashkit_write_file()` for arbitrary bytes. Configuration
 input is capped at `BASHKIT_MAX_CONFIG_BYTES` (10 MB).
 
 `profile` is a closed enum: `"hardened"`, `"standard"`, or `"interactive"`.
-It defaults to `"standard"`; fields under `limits` are explicit overrides.
+It defaults to `"standard"`; fields under `limits` are explicit overrides. They
+also include `max_work_units`, `max_aggregate_input_bytes`,
+`max_live_intermediate_bytes`, `max_word_split_fields`, and
+`max_file_read_bytes`, the largest file one read may load from a host mount
+(no cap when absent).
+
+Without `network`, `curl` and `wget` have no network. `allow_all` replaces the
+`allow` list; loopback and private addresses also need `allow_private_ips`.
+
+`host_timezone` sets `TZ` to the host's zone unless `env` already has one.
 
 ## Contract
 

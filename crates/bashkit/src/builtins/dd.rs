@@ -177,7 +177,7 @@ fn copy_data(
     Ok(buffer)
 }
 
-fn device_bytes(path: &str, len: usize) -> Option<std::result::Result<Vec<u8>, String>> {
+pub(super) fn device_bytes(path: &str, len: usize) -> Option<std::result::Result<Vec<u8>, String>> {
     match path {
         "/dev/zero" => Some(Ok(vec![0; len])),
         "/dev/urandom" | "/dev/random" => {

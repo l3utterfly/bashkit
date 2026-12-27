@@ -35,7 +35,7 @@ pub const BASHKIT_RESULT_STDERR_TRUNCATED: u32 = 1 << 1;
 
 const MAX_ERROR_BYTES: usize = 1024;
 const CAPABILITIES_JSON: &[u8] =
-    br#"{"abi":1,"features":["git","jq","vfs","realfs-mounts","cancellation","python","typescript","runtime-host-functions","streaming-output","stdin","buffered-host-commands"]}"#;
+    br#"{"abi":1,"features":["git","http","jq","vfs","realfs-mounts","cancellation","python","typescript","runtime-host-functions","streaming-output","stdin","buffered-host-commands"]}"#;
 const VERSION: &[u8] = env!("CARGO_PKG_VERSION").as_bytes();
 
 #[repr(u32)]
@@ -174,6 +174,27 @@ struct ConfigV1 {
     mounts: Vec<MountConfigV1>,
     #[serde(default)]
     allowed_mount_paths: Vec<String>,
+    /// Without it `curl` and `wget` have no network.
+    #[serde(default)]
+    network: Option<NetworkConfigV1>,
+    /// Sets `TZ` to the host's zone unless `env` has one. The interpreter itself
+    /// never looks at the host's clock settings (TM-INF-018); the embedder opts in.
+    #[serde(default)]
+    host_timezone: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NetworkConfigV1 {
+    /// URL patterns as `NetworkAllowlist` takes them.
+    #[serde(default)]
+    allow: Vec<String>,
+    #[serde(default)]
+    allow_all: bool,
+    #[serde(default)]
+    allow_private_ips: bool,
+    timeout_ms: Option<u64>,
+    max_response_bytes: Option<u64>,
 }
 
 #[derive(Clone, Deserialize)]
@@ -211,6 +232,12 @@ struct LimitsConfigV1 {
     max_commands: Option<u64>,
     max_input_bytes: Option<u64>,
     max_output_bytes: Option<u64>,
+    max_work_units: Option<u64>,
+    max_aggregate_input_bytes: Option<u64>,
+    max_live_intermediate_bytes: Option<u64>,
+    max_word_split_fields: Option<u64>,
+    /// Largest file one read may load from a mount. No cap when absent.
+    max_file_read_bytes: Option<u64>,
 }
 
 fn checked_usize(value: u64, name: &str) -> Result<usize, ApiFailure> {
@@ -316,6 +343,7 @@ fn apply_config_mounts(
     bash: &mut Bash,
     mounts: &[MountConfigV1],
     allowed: &[String],
+    max_read_bytes: Option<u64>,
 ) -> Result<(), ApiFailure> {
     for mount in mounts {
         let root = validate_mount_root(&mount.root, allowed)?;
@@ -332,6 +360,7 @@ fn apply_config_mounts(
                 format!("failed to open mount root {:?}: {error}", mount.root),
             )
         })?;
+        let fs = fs.with_max_read_bytes(max_read_bytes.unwrap_or(u64::MAX));
         let fs: Arc<dyn FileSystem> = Arc::new(PosixFs::new(fs));
         bash.mount(Path::new(&mount.path), fs)
             .map_err(ApiFailure::from_bash)?;
@@ -373,6 +402,18 @@ fn build_from_config(
         limits.max_stdout_bytes = value;
         limits.max_stderr_bytes = value;
     }
+    if let Some(value) = config.limits.max_work_units {
+        limits.max_work_units = value;
+    }
+    if let Some(value) = config.limits.max_aggregate_input_bytes {
+        limits.max_aggregate_input_bytes = value;
+    }
+    if let Some(value) = config.limits.max_live_intermediate_bytes {
+        limits.max_live_intermediate_bytes = value;
+    }
+    if let Some(value) = config.limits.max_word_split_fields {
+        limits.max_word_split_fields = checked_usize(value, "max_word_split_fields")?;
+    }
     limits.capture_final_env = config.capture_final_env;
     let max_input_bytes = limits.max_input_bytes;
 
@@ -391,8 +432,31 @@ fn build_from_config(
     if let Some(hostname) = config.hostname {
         builder = builder.hostname(hostname);
     }
+    if config.host_timezone
+        && !config.env.contains_key("TZ")
+        && let Ok(zone) = iana_time_zone::get_timezone()
+    {
+        builder = builder.env("TZ", zone);
+    }
     for (key, value) in config.env {
         builder = builder.env(key, value);
+    }
+    if let Some(network) = config.network {
+        let allowlist = if network.allow_all {
+            bashkit::NetworkAllowlist::allow_all()
+        } else {
+            bashkit::NetworkAllowlist::new().allow_many(network.allow)
+        };
+        let mut http = bashkit::HttpLimits::default();
+        if let Some(value) = network.timeout_ms {
+            http = http.timeout(Duration::from_millis(value));
+        }
+        if let Some(value) = network.max_response_bytes {
+            http = http.max_response_bytes(checked_usize(value, "max_response_bytes")?);
+        }
+        builder = builder
+            .network(allowlist.block_private_ips(!network.allow_private_ips))
+            .http_limits(http);
     }
     for (path, content) in config.files {
         builder = builder.mount_text(path, content);
@@ -447,7 +511,8 @@ fn build_from_config(
     }
     let mut bash = builder.build();
     let allowed: Arc<[String]> = Arc::from(config.allowed_mount_paths);
-    apply_config_mounts(&mut bash, &config.mounts, &allowed)?;
+    let max_read = config.limits.max_file_read_bytes;
+    apply_config_mounts(&mut bash, &config.mounts, &allowed, max_read)?;
     Ok((bash, max_input_bytes, allowed))
 }
 

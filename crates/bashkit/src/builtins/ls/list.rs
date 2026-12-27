@@ -239,8 +239,12 @@ impl Builtin for Ls {
         // Output file arguments first (preserving path as given by user)
         if opts.long {
             for (path_str, path, metadata) in &file_args {
-                let mut entry =
-                    format_long_entry(&quote_name(path_str, opts.quoting), metadata, opts.human);
+                let mut entry = format_long_entry(
+                    &quote_name(path_str, opts.quoting),
+                    metadata,
+                    opts.human,
+                    ctx.env.get("TZ"),
+                );
                 push_link_target(&ctx, path, metadata, &mut entry).await;
                 if opts.classify {
                     // Insert suffix before the trailing newline
@@ -347,6 +351,7 @@ async fn list_directory(
                 &quote_name(&entry.name, opts.quoting),
                 &entry.metadata,
                 opts.human,
+                ctx.env.get("TZ"),
             );
             push_link_target(
                 ctx,
@@ -496,7 +501,12 @@ pub(super) fn format_columns(entries: &[String], terminal_width: usize) -> Strin
     output
 }
 
-pub(super) fn format_long_entry(name: &str, metadata: &crate::fs::Metadata, human: bool) -> String {
+pub(super) fn format_long_entry(
+    name: &str,
+    metadata: &crate::fs::Metadata,
+    human: bool,
+    tz: Option<&String>,
+) -> String {
     let file_type = match metadata.file_type {
         FileType::Directory => 'd',
         FileType::Symlink => 'l',
@@ -524,10 +534,8 @@ pub(super) fn format_long_entry(name: &str, metadata: &crate::fs::Metadata, huma
         format!("{:>8}", metadata.size)
     };
 
-    // Format modified time as UTC in long-iso style (YYYY-MM-DD HH:MM)
-    let modified = crate::time_compat::to_chrono_utc(metadata.modified)
-        .format("%Y-%m-%d %H:%M")
-        .to_string();
+    // Long-iso style (YYYY-MM-DD HH:MM) in the sandbox TZ, as `date` prints it
+    let modified = crate::builtins::Date::format_time(tz, metadata.modified, "%Y-%m-%d %H:%M");
 
     format!("{}{} {} {} {}\n", file_type, perms, size, modified, name)
 }

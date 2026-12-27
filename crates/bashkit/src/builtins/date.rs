@@ -213,6 +213,18 @@ impl Date {
         Ok(timezone.format(&dt, &format))
     }
 
+    /// A file's time in the sandbox `TZ`, for listings. A zone this build cannot
+    /// serve falls back to UTC here: `date` is where that is reported.
+    pub(super) fn format_time(
+        tz: Option<&String>,
+        time: crate::time_compat::SystemTime,
+        format: &str,
+    ) -> String {
+        SandboxTimezone::from_env(tz)
+            .unwrap_or(SandboxTimezone::Utc)
+            .format(&crate::time_compat::to_chrono_utc(time), format)
+    }
+
     /// Parse a GNU `-d` date string (`@EPOCH`, ISO dates, relative forms)
     /// against this clock and the sandbox `TZ`. Shared with `touch -d` and
     /// `find -newermt`.

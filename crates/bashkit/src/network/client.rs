@@ -808,6 +808,18 @@ fn build_client(
         builder = builder.dns_resolver(Arc::new(PrivateIpFilteringResolver));
     }
 
+    // reqwest checks certificates with the platform's verifier, which on Android
+    // panics until the app has initialised it through JNI. The interpreter has
+    // no JVM to do that with, so Android gets Mozilla's root list instead.
+    #[cfg(target_os = "android")]
+    {
+        builder = builder.tls_certs_only(
+            webpki_root_certs::TLS_SERVER_ROOT_CERTS
+                .iter()
+                .filter_map(|certificate| reqwest::Certificate::from_der(certificate).ok()),
+        );
+    }
+
     builder.build().map_err(|e| e.to_string())
 }
 

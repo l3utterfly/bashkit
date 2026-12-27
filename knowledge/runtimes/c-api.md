@@ -52,6 +52,13 @@ Host-directory mounts are exposed additively (capability marker
 `bashkit_unmount` attach and detach host directories on a live session while
 preserving shell state.
 
+Config schema v1 also takes `network` (off when absent; private addresses need
+their own flag), `host_timezone`, and the remaining resource limits.
+`host_timezone` reads the host's zone name at this boundary and passes it in as
+`TZ`; the interpreter still never consults the host (TM-INF-018).
+`limits.max_file_read_bytes` caps one whole-file read from a mount, because a
+read returns the file in memory; copies and appends stream and are not capped.
+
 THREAT[TM-FS-013]: the mount allowlist is mandatory — with no
 `allowed_mount_paths` configured, every mount is rejected. Roots are
 canonicalized (defusing `..` and symlinks, case-folded on Windows) before
